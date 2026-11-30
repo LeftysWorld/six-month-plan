@@ -260,8 +260,14 @@ export interface ExerciseMetrics {
   effort_last: number | null;
   avg_effort_2w: number | null;
   pain_flags_4w: number;
-  /** The next 5 lb (or 2.5 kg) step as a share of the current weight: 0.4 means a 40% jump. */
+  /** The next 5 lb (or 2.5 kg) step as a share of the load you move: 0.4 means a 40% jump. */
   next_step_pct: number | null;
+  /**
+   * How the logged weight becomes the load (see loadKind). For 'assisted' the weight is the assist,
+   * so a lower one is heavier, and the estimated max is from body weight minus the assist; for
+   * 'bodyweight' it's body weight plus anything added. Both need your body weight shared.
+   */
+  load_kind: LoadKind;
 }
 
 export interface Snapshot {
@@ -369,6 +375,44 @@ const DONE = new Set(['done', 'partial', 'minimum']);
 export function e1rm(weight: number | null, reps: number | null): number | null {
   if (weight == null || reps == null || weight <= 0 || reps <= 0 || reps > 15) return null;
   return round(weight * (1 + reps / 30), 1);
+}
+
+/**
+ * How a logged weight turns into the load you actually moved:
+ * - external: the weight is the load (dumbbells, cables, machines).
+ * - assisted: the weight is the machine's help, so the load is body weight minus it; less assist is heavier.
+ * - bodyweight: pull-ups, chin-ups and dips, where the weight is anything added (a belt, a dumbbell), so the load is body weight plus it.
+ * - none: holds, hangs, scapular and negative work; reps there are seconds or positions, so no estimated max.
+ */
+export type LoadKind = 'external' | 'assisted' | 'bodyweight' | 'none';
+
+const NO_ESTIMATE = /\b(hold|holds|hang|hangs|scapular|negatives?)\b/i;
+const BODYWEIGHT_LIFT = /\b(pull-?ups?|chin-?ups?|dips?)\b/i;
+
+export function loadKind(name: string): LoadKind {
+  if (NO_ESTIMATE.test(name)) return 'none';
+  if (/\bassisted\b/i.test(name)) return 'assisted';
+  if (BODYWEIGHT_LIFT.test(name)) return 'bodyweight';
+  return 'external';
+}
+
+/** The load moved in a set: the logged weight, or body weight minus the assist, or body weight plus what was added. Null when it can't be known. */
+export function effectiveLoad(kind: LoadKind, weight: number | null, bodyweight: number | null): number | null {
+  if (kind === 'external') return weight;
+  if (kind === 'none' || bodyweight == null || bodyweight <= 0) return null;
+  if (kind === 'assisted') return weight == null ? null : Math.max(0, bodyweight - weight);
+  return bodyweight + (weight ?? 0);
+}
+
+/** Is load a heavier than load b, as logged? For an assisted lift a lower assist is heavier. */
+const heavier = (kind: LoadKind, a: number, b: number) => (kind === 'assisted' ? a < b : a > b);
+
+/** The body-weight measurement type, when there is one. */
+function bodyweightType(types: WHMeasurementType[]): WHMeasurementType | undefined {
+  return (
+    types.find((t) => !t.archived_at && /^(body\s*)?weight$/i.test(t.name.trim())) ??
+    types.find((t) => !t.archived_at && /weight/i.test(t.name) && /^(lb|lbs|kg)$/i.test(t.unit.trim()))
+  );
 }
 
 /** Reps left on the last set, from a 1–10 effort (10 = none, 9 = one…; 4 or less counts as 6). */
@@ -497,6 +541,28 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
   const detailFrom = mondayOf(addDays(asOf, -7 * ((opts.detailWeeks ?? 8) - 1)));
   const actionById = new Map(input.actions.map((a) => [a.id, a]));
 
+  // ----- Body weight on a date, for assisted and bodyweight lifts (only when you share it) -----
+  const shareBody = input.profile.coach_share_bodyweight !== false;
+  const bwType = shareBody ? bodyweightType(input.measurementTypes) : undefined;
+  const bwReadings = bwType
+    ? input.measurements
+        .filter((m) => m.type_id === bwType.id && m.measured_on <= asOf && Number(m.value) > 0)
+        .map((m) => ({ date: m.measured_on, value: Number(m.value) }))
+        .sort((x, y) => (x.date < y.date ? -1 : 1))
+    : [];
+  /** The last reading on or before the date; before the first reading, the first one. */
+  const bodyweightOn = (date: string): number | null => {
+    if (!bwReadings.length) return null;
+    return [...bwReadings].reverse().find((r) => r.date <= date)?.value ?? bwReadings[0]!.value;
+  };
+  const kindCache = new Map<string, LoadKind>();
+  const kindOf = (exercise: string) => {
+    const k = key(exercise);
+    if (!kindCache.has(k)) kindCache.set(k, loadKind(exercise));
+    return kindCache.get(k)!;
+  };
+  const loadOf = (exercise: string, weight: number | null, date: string) => effectiveLoad(kindOf(exercise), weight, bodyweightOn(date));
+
   // ----- Program -----
   const workoutActions = input.actions.filter((a) => isWorkoutAction(a) && !a.archived_at && scheduleOn(input.schedules, a.id, asOf));
   const workouts = workoutActions
@@ -598,9 +664,10 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
       }
       w.sets_done += 1;
       w.volume += (x.weight ?? 0) * (x.reps ?? 0);
-      const est = e1rm(x.weight, x.reps);
+      const est = e1rm(loadOf(x.exercise, x.weight, s.date), x.reps);
       if (est != null && (w.e1rm == null || est > w.e1rm)) w.e1rm = est;
-      if (x.weight != null && (w.best_weight == null || x.weight > w.best_weight || (x.weight === w.best_weight && (x.reps ?? 0) > (w.best_reps ?? 0)))) {
+      const kind = kindOf(x.exercise);
+      if (x.weight != null && (w.best_weight == null || heavier(kind, x.weight, w.best_weight) || (x.weight === w.best_weight && (x.reps ?? 0) > (w.best_reps ?? 0)))) {
         w.best_weight = x.weight;
         w.best_reps = x.reps;
       } else if (w.best_weight == null && x.weight == null && (x.reps ?? 0) > (w.best_reps ?? 0)) {
@@ -621,6 +688,7 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
   const step = input.profile.units === 'kg' ? 2.5 : 5;
   const exercises: ExerciseMetrics[] = [...names.entries()]
     .map(([k, name]) => {
+      const kind = kindOf(name);
       const mine = allSessions.filter((s) => s.sets.some((x) => key(x.exercise) === k && x.done));
       const best = (lo: string, hi: string) => {
         let top: number | null = null;
@@ -628,7 +696,7 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
           if (s.date < lo || s.date > hi) continue;
           for (const x of s.sets) {
             if (key(x.exercise) !== k || !x.done) continue;
-            const est = e1rm(x.weight, x.reps);
+            const est = e1rm(loadOf(x.exercise, x.weight, s.date), x.reps);
             if (est != null && (top == null || est > top)) top = est;
           }
         }
@@ -655,14 +723,16 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
         const done = s.sets.filter((x) => key(x.exercise) === k && x.done).sort((a, b) => a.set_no - b.set_no);
         const log = logOf(s, k);
         const ws = done.map((x) => x.weight).filter((w): w is number => w != null);
-        const top = ws.length ? Math.max(...ws) : null;
+        // The working weight: the heaviest load, which on an assisted lift is the lowest assist.
+        const top = ws.length ? (kind === 'assisted' ? Math.min(...ws) : Math.max(...ws)) : null;
         let raw: number | null = null;
         let adj: number | null = null;
         for (const [i, x] of done.entries()) {
-          const est = e1rm(x.weight, x.reps);
+          const load = loadOf(x.exercise, x.weight, s.date);
+          const est = e1rm(load, x.reps);
           if (est != null && (raw == null || est > raw)) raw = est;
           // The rating is for the last set: it says what that set could have been.
-          if (i === done.length - 1) adj = e1rmAdjusted(x.weight, x.reps, log?.effort);
+          if (i === done.length - 1) adj = e1rmAdjusted(load, x.reps, log?.effort);
         }
         return { date: s.date, weight: top, reps: done.map((x) => x.reps ?? 0), weights: done.map((x) => x.weight), effort: log?.effort ?? null, pain: !!log?.pain, e1rm: raw, e1rm_adj: adj };
       });
@@ -677,6 +747,9 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
       const lastSession = mine.at(-1);
       const lastWeight = lastTop ?? null;
       const exposures = mine.length;
+      // The next step as a share of the load you move: 5 lb less assist is a small step on a 150 lb pull.
+      const lastLoad = lastSession ? loadOf(name, lastWeight, lastSession.date) : null;
+      const nextStepPct = kind === 'none' || !lastLoad || lastLoad <= 0 ? null : round(step / lastLoad, 3);
       return {
         exercise: name,
         workouts: (plannedByName.get(k) ?? []).map((p) => p.workout),
@@ -694,7 +767,8 @@ export function buildSnapshot(raw: HistoryInput, opts: SnapshotOptions): Snapsho
         effort_last: asDone.at(-1)?.effort ?? null,
         avg_effort_2w: recentEffort.length ? round(recentEffort.reduce((a, b) => a + b, 0) / recentEffort.length, 1) : null,
         pain_flags_4w: pain,
-        next_step_pct: lastWeight && lastWeight > 0 ? round(step / lastWeight, 3) : null,
+        next_step_pct: nextStepPct,
+        load_kind: kind,
       };
     })
     // Exercises in the current program first (you're doing them now), then the rest.
@@ -895,7 +969,8 @@ function statusWord(m: ExerciseMetrics): string {
 const lastLine = (m: ExerciseMetrics) => {
   const d = m.recent.at(-1);
   if (!d) return '–';
-  return `${d.weight == null ? 'BW' : num(d.weight)} × ${d.reps.join(', ')}${d.effort != null ? ` @${d.effort}` : ''}`;
+  const load = d.weight == null ? 'BW' : m.load_kind === 'assisted' ? `${num(d.weight)} assist` : num(d.weight);
+  return `${load} × ${d.reps.join(', ')}${d.effort != null ? ` @${d.effort}` : ''}`;
 };
 
 /** The snapshot as a report a person reads (Markdown). */
@@ -951,7 +1026,7 @@ export function renderReport(s: Snapshot): string {
 
   // Exercise by exercise
   out.push('## Exercise by exercise');
-  out.push(`Estimated max is the Epley estimate from weight × reps. "@8" is the effort you gave it (1–10; 10 = no reps left).`);
+  out.push(`Estimated max is the Epley estimate from weight × reps. For assisted lifts the weight is your body weight minus the assist (less assist is heavier), and for pull-ups and dips your body weight plus anything added; both need your body weight. Holds and hangs have no estimate. "@8" is the effort you gave it (1–10; 10 = no reps left).`);
   out.push('');
   out.push('| Exercise | Last time | Est. max now | 3 wks ago | Change | Wks since gain | Workouts at this weight | Effort (2 wks) | Next step | Status |');
   out.push('|---|---|---|---|---|---|---|---|---|---|');

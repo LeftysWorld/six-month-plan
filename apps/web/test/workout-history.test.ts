@@ -6,7 +6,9 @@ import {
   describePlanChange,
   e1rm,
   e1rmAdjusted,
+  effectiveLoad,
   estimateMinutes,
+  loadKind,
   repsLeft,
   renderReport,
   type HistoryInput,
@@ -237,4 +239,91 @@ test('a superset saved as one exercise is split in the plan and its history, the
   assert.deepEqual(app.map((e) => [e.name, e.superset ?? null]), [['Lat Pulldown', null], ['Cable Curl', 'Arm superset'], ['Overhead Cable Triceps Extension', 'Arm superset']]);
   // Rest comes after the round, not between the curl and the extension.
   assert.equal(estimateMinutes(app.slice(1)), 11);
+});
+
+// Assisted lifts log the machine's help, not the load: less assist is heavier. Four weeks of an
+// assisted pull-up going from 93.5 to 43.8 lb of assist at 10 reps, at 195 lb body weight.
+function assistedInput(shareBody = true): HistoryInput {
+  const pull: WHExercise = { name: 'Assisted Pull-Up', sets: 4, reps_min: 8, reps_max: 10, weight: 44, rest: '2–3 min', note: '' };
+  const dip: WHExercise = { name: 'Dip', sets: 3, reps_min: 8, reps_max: 12, weight: null, weight_note: 'bodyweight', rest: '2 min', note: '' };
+  const hang: WHExercise = { name: 'Assisted Dead Hang', sets: 3, reps_min: 20, reps_max: 30, weight: 31, rest: '60 s', note: '' };
+  const assists = [93.5, 75, 62.5, 43.8];
+  const sessions: WHSession[] = [];
+  const sets: WHSet[] = [];
+  assists.forEach((a, wk) => {
+    const date = addDays('2026-11-09', wk * 7);
+    const id = `p${wk}`;
+    sessions.push({ id, action_id: 'p', date, week_start: date, title: 'Chest & Back A', status: 'done', planned_minutes: 60, actual_minutes: 60, note: '' });
+    // The first set at a higher assist, the rest at the working (lowest) assist.
+    [a + 6.25, a, a, a].forEach((w, i) => sets.push({ session_id: id, exercise: pull.name, set_no: i + 1, weight: w, reps: 10, done: true }));
+    sets.push({ session_id: id, exercise: hang.name, set_no: 1, weight: 31.3, reps: 12, done: true });
+    if (wk === 3) [10, 9, 8].forEach((r, i) => sets.push({ session_id: id, exercise: dip.name, set_no: i + 1, weight: null, reps: r, done: true }));
+  });
+  return {
+    profile: { units: 'lb', timezone: 'America/New_York', coach_share_bodyweight: shareBody },
+    actions: [{ id: 'p', title: 'Chest & Back A', kind: 'workout', planned_minutes: 60, archived_at: null, workout_plan: [pull, dip, hang] }],
+    schedules: [{ action_id: 'p', rule: 'days', days: [1], per_week: null, effective_from: '2026-11-01', effective_to: null }],
+    sessions,
+    sets,
+    planVersions: [{ action_id: 'p', plan: [pull, dip, hang], effective_on: '2026-11-01', source: 'app' }],
+    measurementTypes: [{ id: 'w', name: 'Weight', unit: 'lb' }],
+    measurements: [{ type_id: 'w', value: 195, measured_on: '2026-11-13' }],
+    reports: [],
+  };
+}
+
+test('load kinds: assisted, bodyweight pull-ups and dips, holds and hangs, everything else', () => {
+  assert.equal(loadKind('Assisted Pull-Up'), 'assisted');
+  assert.equal(loadKind('Assisted Dip'), 'assisted');
+  assert.equal(loadKind('Dip'), 'bodyweight');
+  assert.equal(loadKind('Weighted Pull-Ups'), 'bodyweight');
+  assert.equal(loadKind('Chin-Up'), 'bodyweight');
+  assert.equal(loadKind('Assisted Dead Hang'), 'none');
+  assert.equal(loadKind('Dip Support Hold'), 'none');
+  assert.equal(loadKind('Scapular Pull-Up'), 'none');
+  assert.equal(loadKind('Flat DB Bench Press'), 'external');
+  assert.equal(effectiveLoad('assisted', 43.8, 195), 151.2);
+  assert.equal(effectiveLoad('assisted', 250, 195), 0);
+  assert.equal(effectiveLoad('bodyweight', null, 195), 195);
+  assert.equal(effectiveLoad('bodyweight', 25, 195), 220);
+  assert.equal(effectiveLoad('assisted', 43.8, null), null);
+  assert.equal(effectiveLoad('external', 70, null), 70);
+});
+
+test('assisted lifts: less assist reads as stronger, not weaker', () => {
+  const s = buildSnapshot(assistedInput(), { asOf: '2026-11-30' });
+  const pull = s.metrics.exercises.find((e) => e.exercise === 'Assisted Pull-Up')!;
+  assert.equal(pull.load_kind, 'assisted');
+  // Now: (195 − 43.8) × (1 + 10/30); three weeks before (Nov 9): (195 − 93.5) × (1 + 10/30).
+  assert.equal(pull.e1rm_now, 201.6);
+  assert.equal(pull.e1rm_3w_ago, 135.3);
+  assert.ok(pull.e1rm_trend_pct! > 0);
+  assert.equal(pull.weeks_since_gain, 0);
+  assert.equal(pull.stalled, false);
+  // The working weight is the lowest assist, and the next step is 5 lb of a ~151 lb pull.
+  assert.equal(pull.last_weight, 43.8);
+  assert.equal(pull.next_step_pct, 0.033);
+  const week = s.history.filter((w) => w.exercise === 'Assisted Pull-Up').at(-1)!;
+  assert.equal(week.best_weight, 43.8);
+  const report = renderReport(s);
+  assert.match(report, /\| Assisted Pull-Up \| 43\.8 assist × 10, 10, 10, 10 \| 201\.6 \| 135\.3 \|/);
+  assert.doesNotMatch(report, /Assisted Pull-Up[^\n]*stalled/);
+});
+
+test('bodyweight dips get an estimate from body weight; holds and hangs get none', () => {
+  const s = buildSnapshot(assistedInput(), { asOf: '2026-11-30' });
+  const dip = s.metrics.exercises.find((e) => e.exercise === 'Dip')!;
+  assert.equal(dip.load_kind, 'bodyweight');
+  assert.equal(dip.e1rm_now, 260);
+  const hang = s.metrics.exercises.find((e) => e.exercise === 'Assisted Dead Hang')!;
+  assert.equal(hang.e1rm_now, null);
+  assert.equal(hang.next_step_pct, null);
+});
+
+test('assisted lifts without shared body weight: no estimate rather than a wrong one', () => {
+  const s = buildSnapshot(assistedInput(false), { asOf: '2026-11-30' });
+  const pull = s.metrics.exercises.find((e) => e.exercise === 'Assisted Pull-Up')!;
+  assert.equal(pull.e1rm_now, null);
+  assert.equal(pull.stalled, false);
+  assert.equal(pull.last_weight, 43.8);
 });
