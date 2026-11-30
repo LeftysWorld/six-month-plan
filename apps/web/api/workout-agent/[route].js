@@ -34,6 +34,24 @@ function e1rm(weight, reps) {
   if (weight == null || reps == null || weight <= 0 || reps <= 0 || reps > 15) return null;
   return round(weight * (1 + reps / 30), 1);
 }
+var NO_ESTIMATE = /\b(hold|holds|hang|hangs|scapular|negatives?)\b/i;
+var BODYWEIGHT_LIFT = /\b(pull-?ups?|chin-?ups?|dips?)\b/i;
+function loadKind(name) {
+  if (NO_ESTIMATE.test(name)) return "none";
+  if (/\bassisted\b/i.test(name)) return "assisted";
+  if (BODYWEIGHT_LIFT.test(name)) return "bodyweight";
+  return "external";
+}
+function effectiveLoad(kind, weight, bodyweight) {
+  if (kind === "external") return weight;
+  if (kind === "none" || bodyweight == null || bodyweight <= 0) return null;
+  if (kind === "assisted") return weight == null ? null : Math.max(0, bodyweight - weight);
+  return bodyweight + (weight ?? 0);
+}
+var heavier = (kind, a, b) => kind === "assisted" ? a < b : a > b;
+function bodyweightType(types) {
+  return types.find((t) => !t.archived_at && /^(body\s*)?weight$/i.test(t.name.trim())) ?? types.find((t) => !t.archived_at && /weight/i.test(t.name) && /^(lb|lbs|kg)$/i.test(t.unit.trim()));
+}
 var repsLeft = (effort) => effort == null ? null : effort >= 10 ? 0 : effort <= 4 ? 6 : 10 - effort;
 function e1rmAdjusted(weight, reps, effort) {
   const left = repsLeft(effort);
@@ -118,6 +136,20 @@ function buildSnapshot(raw, opts) {
   const from = addMonths(asOf, -months);
   const detailFrom = mondayOf(addDays(asOf, -7 * ((opts.detailWeeks ?? 8) - 1)));
   const actionById = new Map(input.actions.map((a) => [a.id, a]));
+  const shareBody = input.profile.coach_share_bodyweight !== false;
+  const bwType = shareBody ? bodyweightType(input.measurementTypes) : void 0;
+  const bwReadings = bwType ? input.measurements.filter((m) => m.type_id === bwType.id && m.measured_on <= asOf && Number(m.value) > 0).map((m) => ({ date: m.measured_on, value: Number(m.value) })).sort((x, y) => x.date < y.date ? -1 : 1) : [];
+  const bodyweightOn = (date) => {
+    if (!bwReadings.length) return null;
+    return [...bwReadings].reverse().find((r) => r.date <= date)?.value ?? bwReadings[0].value;
+  };
+  const kindCache = /* @__PURE__ */ new Map();
+  const kindOf = (exercise) => {
+    const k = key(exercise);
+    if (!kindCache.has(k)) kindCache.set(k, loadKind(exercise));
+    return kindCache.get(k);
+  };
+  const loadOf = (exercise, weight, date) => effectiveLoad(kindOf(exercise), weight, bodyweightOn(date));
   const workoutActions = input.actions.filter((a) => isWorkoutAction(a) && !a.archived_at && scheduleOn(input.schedules, a.id, asOf));
   const workouts = workoutActions.map((a) => {
     const versions = versionsOf(input, a, asOf);
@@ -203,9 +235,10 @@ function buildSnapshot(raw, opts) {
       }
       w.sets_done += 1;
       w.volume += (x.weight ?? 0) * (x.reps ?? 0);
-      const est = e1rm(x.weight, x.reps);
+      const est = e1rm(loadOf(x.exercise, x.weight, s.date), x.reps);
       if (est != null && (w.e1rm == null || est > w.e1rm)) w.e1rm = est;
-      if (x.weight != null && (w.best_weight == null || x.weight > w.best_weight || x.weight === w.best_weight && (x.reps ?? 0) > (w.best_reps ?? 0))) {
+      const kind = kindOf(x.exercise);
+      if (x.weight != null && (w.best_weight == null || heavier(kind, x.weight, w.best_weight) || x.weight === w.best_weight && (x.reps ?? 0) > (w.best_reps ?? 0))) {
         w.best_weight = x.weight;
         w.best_reps = x.reps;
       } else if (w.best_weight == null && x.weight == null && (x.reps ?? 0) > (w.best_reps ?? 0)) {
@@ -221,6 +254,7 @@ function buildSnapshot(raw, opts) {
   for (const s of allSessions) for (const x of s.sets) if (!names.has(key(x.exercise))) names.set(key(x.exercise), x.exercise);
   const step = input.profile.units === "kg" ? 2.5 : 5;
   const exercises = [...names.entries()].map(([k, name]) => {
+    const kind = kindOf(name);
     const mine = allSessions.filter((s) => s.sets.some((x) => key(x.exercise) === k && x.done));
     const best = (lo, hi) => {
       let top = null;
@@ -228,7 +262,7 @@ function buildSnapshot(raw, opts) {
         if (s.date < lo || s.date > hi) continue;
         for (const x of s.sets) {
           if (key(x.exercise) !== k || !x.done) continue;
-          const est = e1rm(x.weight, x.reps);
+          const est = e1rm(loadOf(x.exercise, x.weight, s.date), x.reps);
           if (est != null && (top == null || est > top)) top = est;
         }
       }
@@ -253,13 +287,14 @@ function buildSnapshot(raw, opts) {
       const done = s.sets.filter((x) => key(x.exercise) === k && x.done).sort((a, b) => a.set_no - b.set_no);
       const log = logOf(s, k);
       const ws = done.map((x) => x.weight).filter((w) => w != null);
-      const top = ws.length ? Math.max(...ws) : null;
+      const top = ws.length ? kind === "assisted" ? Math.min(...ws) : Math.max(...ws) : null;
       let raw2 = null;
       let adj = null;
       for (const [i, x] of done.entries()) {
-        const est = e1rm(x.weight, x.reps);
+        const load = loadOf(x.exercise, x.weight, s.date);
+        const est = e1rm(load, x.reps);
         if (est != null && (raw2 == null || est > raw2)) raw2 = est;
-        if (i === done.length - 1) adj = e1rmAdjusted(x.weight, x.reps, log?.effort);
+        if (i === done.length - 1) adj = e1rmAdjusted(load, x.reps, log?.effort);
       }
       return { date: s.date, weight: top, reps: done.map((x) => x.reps ?? 0), weights: done.map((x) => x.weight), effort: log?.effort ?? null, pain: !!log?.pain, e1rm: raw2, e1rm_adj: adj };
     });
@@ -274,6 +309,8 @@ function buildSnapshot(raw, opts) {
     const lastSession = mine.at(-1);
     const lastWeight = lastTop ?? null;
     const exposures = mine.length;
+    const lastLoad = lastSession ? loadOf(name, lastWeight, lastSession.date) : null;
+    const nextStepPct = kind === "none" || !lastLoad || lastLoad <= 0 ? null : round(step / lastLoad, 3);
     return {
       exercise: name,
       workouts: (plannedByName.get(k) ?? []).map((p) => p.workout),
@@ -291,7 +328,8 @@ function buildSnapshot(raw, opts) {
       effort_last: asDone.at(-1)?.effort ?? null,
       avg_effort_2w: recentEffort.length ? round(recentEffort.reduce((a, b) => a + b, 0) / recentEffort.length, 1) : null,
       pain_flags_4w: pain,
-      next_step_pct: lastWeight && lastWeight > 0 ? round(step / lastWeight, 3) : null
+      next_step_pct: nextStepPct,
+      load_kind: kind
     };
   }).sort((x, y) => (y.workouts.length ? 1 : 0) - (x.workouts.length ? 1 : 0) || x.exercise.localeCompare(y.exercise));
   const doneSessions = allSessions.filter((s) => DONE.has(s.status));
@@ -461,7 +499,8 @@ function statusWord(m) {
 var lastLine = (m) => {
   const d = m.recent.at(-1);
   if (!d) return "\u2013";
-  return `${d.weight == null ? "BW" : num(d.weight)} \xD7 ${d.reps.join(", ")}${d.effort != null ? ` @${d.effort}` : ""}`;
+  const load = d.weight == null ? "BW" : m.load_kind === "assisted" ? `${num(d.weight)} assist` : num(d.weight);
+  return `${load} \xD7 ${d.reps.join(", ")}${d.effort != null ? ` @${d.effort}` : ""}`;
 };
 function renderReport(s) {
   const u = s.meta.units;
@@ -514,7 +553,7 @@ function renderReport(s) {
     out.push("");
   }
   out.push("## Exercise by exercise");
-  out.push(`Estimated max is the Epley estimate from weight \xD7 reps. "@8" is the effort you gave it (1\u201310; 10 = no reps left).`);
+  out.push(`Estimated max is the Epley estimate from weight \xD7 reps. For assisted lifts the weight is your body weight minus the assist (less assist is heavier), and for pull-ups and dips your body weight plus anything added; both need your body weight. Holds and hangs have no estimate. "@8" is the effort you gave it (1\u201310; 10 = no reps left).`);
   out.push("");
   out.push("| Exercise | Last time | Est. max now | 3 wks ago | Change | Wks since gain | Workouts at this weight | Effort (2 wks) | Next step | Status |");
   out.push("|---|---|---|---|---|---|---|---|---|---|");
