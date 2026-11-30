@@ -2,16 +2,14 @@
  * Workout history: one snapshot of everything about your workouts up to a date, and the report you
  * read, made from that same snapshot so the two can never disagree.
  *
- * Used by the app (Workout report page, built from the data already on the device) and by the
- * workout-agent Edge Function (GET /history, which the coach agent reads). Pure TypeScript with no
- * imports, so it runs unchanged in the browser, in Deno and in the tests.
+ * Used by the app's Workout report page, built from the data already on the device, to copy into a
+ * chat for coaching. Pure TypeScript with no imports, so it runs unchanged in the browser and the tests.
  *
  * The snapshot is a pure function of the data and the as-of date: nothing is appended to an old
  * report. Edit a past log and the next report reflects it. "What's new since the last report" is
  * worked out by comparing against the last coach report's date.
  *
- * Contract: SCHEMA_VERSION. The agent repo (workout-coach) validates against the same shape; bump
- * the version for any breaking change and update coach/snapshot.py there.
+ * Contract: SCHEMA_VERSION. Bump it for any breaking change to the snapshot's shape.
  *
  * Schema 2: what you actually did, not what was planned. Per-exercise metrics carry no plan targets
  * (the plan is in `program`, for writing changes against); each exercise has its recent sessions as
@@ -1085,14 +1083,15 @@ export function renderReport(s: Snapshot): string {
     out.push('');
   }
 
-  // Coach decisions
-  out.push('## Coach decisions so far');
-  if (!s.decisions.length) out.push('None yet.');
-  for (const d of [...s.decisions].reverse()) {
-    const status = d.user_status ? `you marked it ${d.user_status}` : `looks ${d.inferred_status.replace(/_/g, ' ')}`;
-    out.push(`- ${shortDate(d.as_of)} · ${d.recommendation === 'change' ? `change (level ${d.change_level})` : d.recommendation} · ${d.summary || '–'} · ${status}${d.user_note ? ` · “${d.user_note}”` : ''}`);
+  // Coach decisions, from coach reports saved in the past (none are made any more)
+  if (s.decisions.length) {
+    out.push('## Coach decisions so far');
+    for (const d of [...s.decisions].reverse()) {
+      const status = d.user_status ? `you marked it ${d.user_status}` : `looks ${d.inferred_status.replace(/_/g, ' ')}`;
+      out.push(`- ${shortDate(d.as_of)} · ${d.recommendation === 'change' ? `change (level ${d.change_level})` : d.recommendation} · ${d.summary || '–'} · ${status}${d.user_note ? ` · “${d.user_note}”` : ''}`);
+    }
+    out.push('');
   }
-  out.push('');
   out.push(`<sub>Snapshot ${s.meta.fingerprint} · schema ${s.meta.schema_version}</sub>`);
   return out.join('\n');
 }
