@@ -12,7 +12,7 @@ import { BackLink, Sheet, WEEKDAY_NAMES, useToast } from '../components/ui.tsx';
 import type { ShellProps } from '../App.tsx';
 import { getTheme, setTheme, type Theme } from '../theme.ts';
 import { ReminderSettings } from '../components/ReminderSettings.tsx';
-import { BodySection, CalendarSection, CoachSection, SetCard, Toggle, TrainingSection, nextCoachRun, runLabel } from './SettingsSections.tsx';
+import { BodySection, CalendarSection, ReportSection, SetCard, Toggle, TrainingSection } from './SettingsSections.tsx';
 import { lastExport, markExported, remindersLive, useSystemStatus, type SystemStatus } from '../data/systemStatus.ts';
 import { bodyPrefs, daysBetween, rulesSummary, shortDate, trainingRules, type ISODate } from '@six/core';
 
@@ -217,7 +217,7 @@ function ImportData({ onClose, onIdeasFile }: { onClose: () => void; onIdeasFile
   );
 }
 
-type SectionId = 'you' | 'week' | 'calendar' | 'training' | 'body' | 'coach' | 'reminders' | 'partner' | 'data' | 'advanced';
+type SectionId = 'you' | 'week' | 'calendar' | 'training' | 'body' | 'report' | 'reminders' | 'partner' | 'data' | 'advanced';
 
 const ICONS: Record<SectionId, string> = {
   you: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
@@ -225,7 +225,7 @@ const ICONS: Record<SectionId, string> = {
   calendar: 'M4 6h16v14H4zM4 10h16M9 3v4M15 3v4M8 14h3v3H8z',
   training: 'M6 9v6M18 9v6M3 11v2M21 11v2M6 12h12',
   body: 'M4 12h16M7 8v8M11 6v12M15 8v8M19 10v4',
-  coach: 'M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2 8 12.7 4 8.8l5.5-.8z',
+  report: 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7',
   reminders: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4',
   partner: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6 6 0 0 1 3.5 6',
   data: 'M12 3v12M7 10l5 5 5-5M5 21h14',
@@ -234,7 +234,7 @@ const ICONS: Record<SectionId, string> = {
 
 const GROUPS: { label: string; ids: SectionId[] }[] = [
   { label: 'You and your week', ids: ['you', 'week', 'calendar'] },
-  { label: 'Training and body', ids: ['training', 'body', 'coach'] },
+  { label: 'Training and body', ids: ['training', 'body', 'report'] },
   { label: 'Staying on track', ids: ['reminders', 'partner'] },
   { label: 'Your data', ids: ['data', 'advanced'] },
 ];
@@ -245,7 +245,7 @@ const TITLES: Record<SectionId, string> = {
   calendar: 'Google Calendar',
   training: 'Training',
   body: 'Body',
-  coach: 'Workout coach',
+  report: 'Workout report',
   reminders: 'Reminders and calendar',
   partner: 'Accountability partner',
   data: 'Your data',
@@ -279,12 +279,10 @@ function useOverview(signedIn: boolean) {
   if (status.database) issues.push({ id: 'db', title: 'Your database needs an update', detail: status.database.replace(/^Your database needs an update\.\s*/, ''), section: 'advanced', action: 'See how' });
   if (signedIn && reminders === false) issues.push({ id: 'rem', title: 'Reminders aren’t sending', detail: 'Morning, streak saver and Sunday review', section: 'reminders', action: 'Details' });
   if (signedIn && p.partner_email && status.digests === false) issues.push({ id: 'partner', title: 'Partner emails aren’t sending', detail: `Your weekly digest can’t reach ${p.partner_email}`, section: 'partner', action: 'Details' });
-  if (signedIn && !p.coach_key_hash) issues.push({ id: 'coach', title: 'The workout coach isn’t connected', detail: 'No weekly review until it is', section: 'coach', action: 'Set up' });
   if (sinceExport == null || sinceExport > 14) issues.push({ id: 'backup', title: sinceExport == null ? 'No backup on this device yet' : `No backup in ${sinceExport} days`, detail: 'Export everything takes a second', section: 'data', action: 'Export' });
 
   const working = [
     !status.database && 'database up to date',
-    signedIn && p.coach_key_hash && 'coach connected',
     signedIn && reminders === true && 'reminders on',
     exported && sinceExport != null && sinceExport <= 14 && `last backup ${shortDate(exported as ISODate)}`,
   ].filter(Boolean) as string[];
@@ -299,7 +297,7 @@ function useOverview(signedIn: boolean) {
       : 'Show your calendar’s events on Today (read only)',
     training: rulesSummary(rules, p.units),
     body: `Weight daily · ${tapeCount ? `${tapeCount} tape measurement${tapeCount === 1 ? '' : 's'}` : 'tape measurements'} on ${['', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'][body.measure_day]}`,
-    coach: p.coach_key_hash ? `Connected · next run ${runLabel(nextCoachRun(), p.timezone)}` : 'Not connected',
+    report: 'Your workout history, to copy into a chat for coaching',
     reminders: 'Morning reminder, streak saver, calendar feed',
     partner: p.partner_email ? `Your week, sent to ${p.partner_email}` : 'Your week, sent to someone after each review',
     data: exported ? `Last export ${shortDate(exported as ISODate)} · export, import` : 'Export, import, backups',
@@ -311,7 +309,7 @@ function useOverview(signedIn: boolean) {
     calendar: data.calendarFeeds?.some((f) => f.last_error) ? { text: 'Not syncing', tone: 'warn' } : data.calendarFeeds?.length ? { text: 'On', tone: 'ok' } : null,
     training: null,
     body: tapeCount === 0 ? { text: 'New', tone: 'ok' } : null,
-    coach: signedIn ? (p.coach_key_hash ? { text: 'On', tone: 'ok' } : { text: 'Not set up', tone: 'warn' }) : null,
+    report: null,
     reminders: signedIn && reminders === false ? { text: 'Not set up', tone: 'warn' } : signedIn && reminders === true ? { text: 'On', tone: 'ok' } : null,
     partner: p.partner_email ? (status.digests === false ? { text: 'Not sending', tone: 'warn' } : null) : null,
     data: sinceExport == null || sinceExport > 14 ? { text: 'Back up', tone: 'warn' } : null,
@@ -510,8 +508,8 @@ function SectionBody({ id, props, status, onExport }: { id: SectionId; props: Sh
       return <TrainingSection />;
     case 'body':
       return <BodySection />;
-    case 'coach':
-      return <CoachSection />;
+    case 'report':
+      return <ReportSection />;
     case 'reminders':
       return <RemindersSection status={status} signedIn={!props.demo} />;
     case 'partner':

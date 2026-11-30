@@ -27,7 +27,7 @@ export function useSystemStatus(signedIn: boolean): SystemStatus {
         const { data } = (await getSupabase()?.auth.getSession()) ?? { data: { session: null } };
         const token = data.session?.access_token;
         if (!token) throw new Error('not signed in');
-        const res = await fetch('/api/workout-agent/status', { headers: { authorization: `Bearer ${token}` } });
+        const res = await fetch('/api/status/services', { headers: { authorization: `Bearer ${token}` } });
         if (!res.ok || !/json/.test(res.headers.get('content-type') ?? '')) throw new Error(String(res.status));
         const b = (await res.json()) as { push_key: boolean; reminders: boolean | null; calendar: boolean | null; digests: boolean | null };
         cached = { pushKey: b.push_key, reminders: b.reminders, calendar: b.calendar, digests: b.digests };

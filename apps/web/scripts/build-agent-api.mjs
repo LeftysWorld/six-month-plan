@@ -1,7 +1,6 @@
-// Bundles the workout coach's door (apps/web/api-src/workout-agent.ts and the shared code it uses)
-// into one plain JavaScript file Vercel runs as a server function: apps/web/api/workout-agent/[route].js.
-// Run after changing api-src/ or supabase/functions/_shared/: `node apps/web/scripts/build-agent-api.mjs`.
-// The test apps/web/test/agent-api.test.ts fails while the bundle is out of date.
+// Bundles the app's server functions (apps/web/api-src/<name>.ts and the shared code they use) into
+// plain JavaScript files Vercel runs: apps/web/api/<name>/[route].js.
+// Run after changing api-src/: `node apps/web/scripts/build-agent-api.mjs`.
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
@@ -9,9 +8,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const { build } = await import(process.env.ESBUILD ?? 'esbuild');
 
 /** The app's server functions: api-src/<name>.ts → api/<name>/[route].js. */
-export const API_ENTRIES = ['workout-agent', 'calendar'];
+export const API_ENTRIES = ['status', 'calendar'];
 
-export async function bundleAgentApi(write = true, name = 'workout-agent') {
+export async function bundleAgentApi(write = true, name = 'status') {
   const result = await build({
     entryPoints: [resolve(here, `../api-src/${name}.ts`)],
     bundle: true,

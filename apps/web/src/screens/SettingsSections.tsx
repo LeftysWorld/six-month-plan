@@ -15,16 +15,15 @@ import {
 import { useStore } from '../data/store.tsx';
 import { opsAddMeasurement, opsAddMeasurementType, opsProfile } from '../data/ops.ts';
 import { fmt } from '../data/derive.ts';
-import { CoachSetup, RunCoachButton, coachUrl } from '../components/CoachSetup.tsx';
 import { useToast } from '../components/ui.tsx';
 import { getSupabase } from '../data/supabase.ts';
 import { FEED_COLORS, eventsOn } from '../data/googleCalendar.ts';
 import { syncCalendarsNow } from '../data/useGoogleCalendar.ts';
 
 /**
- * The sections of Settings that shape training and the coach: Training (your limits, your gym,
- * weight steps, your training week, how you log), Body (what you measure and when) and Workout
- * coach (status, runs, what it reads). Everything saves as you change it.
+ * The sections of Settings that shape training: Training (your limits, your gym, weight steps, your
+ * training week, how you log), Body (what you measure and when) and Workout report (your history to
+ * copy into a chat for coaching). Everything saves as you change it.
  */
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -120,7 +119,7 @@ export function TrainingSection() {
 
   return (
     <div className="set-stack">
-      <p className="set-lede">Your limits, your gym and how you log. Weight suggestions follow these, and the workout coach treats them as rules it can't break.</p>
+      <p className="set-lede">Your limits, your gym and how you log. Weight suggestions follow these, and the workout report includes them as your rules.</p>
 
       <SetCard
         title="Limits and injuries"
@@ -178,7 +177,7 @@ export function TrainingSection() {
         <StepperControl label="Small cable step" hint="isolation · the smallest plate" value={rules.iso_steps.cable} options={[0, ...stepOptions]} format={(v) => (v ? `${fmt(v)} ${u}` : 'None')} onChange={(v) => save({ iso_steps: { ...rules.iso_steps, cable: v } })} />
         <StepperControl label="Assist step" hint="pull-ups and dips: this much less assist" value={rules.assist_step} options={stepOptions} format={(v) => `${fmt(v)} ${u}`} onChange={(v) => save({ assist_step: v })} />
         <StepperControl label="Most reps" hint="every lift except bodyweight · a 12–15 range becomes 10–12" value={rules.max_reps} options={[0, 8, 10, 12, 15, 20]} format={(v) => (v ? `${v} reps` : 'No cap')} onChange={(v) => save({ max_reps: v })} />
-        <StepperControl label="Biggest jump" hint="the coach never suggests more in one step" value={rules.max_jump_pct} options={[0.05, 0.1, 0.15, 0.2, 0.25, 0.5]} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => save({ max_jump_pct: v })} />
+        <StepperControl label="Biggest jump" hint="suggestions never go up more in one step" value={rules.max_jump_pct} options={[0.05, 0.1, 0.15, 0.2, 0.25, 0.5]} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => save({ max_jump_pct: v })} />
         <label className="field">
           Program started
           <input type="date" value={rules.program_start} onChange={(e) => e.target.value && save({ program_start: e.target.value })} />
@@ -218,7 +217,7 @@ export function TrainingSection() {
           ))}
         </div>
         <span className="set-hint">
-          {prefs.effort === 'each' ? 'The slider shows under each exercise, and a finished exercise waits for its rating.' : prefs.effort === 'finish' ? 'You can still rate under each exercise; finishing reminds you of any you missed.' : 'No effort ratings. The coach reads less: it falls back to weights and reps.'}
+          {prefs.effort === 'each' ? 'The slider shows under each exercise, and a finished exercise waits for its rating.' : prefs.effort === 'finish' ? 'You can still rate under each exercise; finishing reminds you of any you missed.' : 'No effort ratings. The workout report falls back to weights and reps.'}
         </span>
         <Toggle label="Whole-workout rating" hint="Asked once when you finish" on={prefs.workout_rating} onChange={(on) => savePrefs({ workout_rating: on })} />
         <Toggle label="Rest timer vibrates" hint="When rest ends, between sets" on={prefs.rest_vibrate} onChange={(on) => savePrefs({ rest_vibrate: on })} />
@@ -419,8 +418,8 @@ export function BodySection() {
         <Toggle label="Monthly photo reminder" hint="Front, side, back · first measuring day of the month" on={prefs.photo_reminder} onChange={(on) => saveBody({ photo_reminder: on })} />
       </SetCard>
 
-      <SetCard title="Shared with the workout coach">
-        <Toggle label="Weight and tape measurements" hint="They change how strength reads while you're losing weight. Photos and everything else you track stay private." on={p.coach_share_bodyweight ?? true} onChange={(on) => commit(opsProfile({ coach_share_bodyweight: on }))} />
+      <SetCard title="In the workout report">
+        <Toggle label="Weight and tape measurements" hint="They change how strength reads while you're losing weight, and assisted pull-ups and dips need your weight. Photos and everything else you track stay out of it." on={p.coach_share_bodyweight ?? true} onChange={(on) => commit(opsProfile({ coach_share_bodyweight: on }))} />
       </SetCard>
     </div>
   );
@@ -471,74 +470,31 @@ function MeasureRow({ type, hint, last, today, onLog }: { type: MeasurementType;
   );
 }
 
-// ---------- Workout coach ----------
+// ---------- Workout report ----------
 
-/** The next scheduled run: the coach's cron is Monday 02:00 UTC (Sunday 9 pm Eastern, 10 pm in summer). */
-export function nextCoachRun(now = new Date()): Date {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 2, 0, 0));
-  while (d.getUTCDay() !== 1 || d <= now) d.setUTCDate(d.getUTCDate() + 1);
-  return d;
-}
-
-export function runLabel(d: Date, timeZone: string): string {
-  try {
-    const day = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric' }).format(d);
-    const time = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }).format(d).replace(':00', '').toLowerCase();
-    return `${day}, ${time}`;
-  } catch {
-    return d.toUTCString();
-  }
-}
-
-export function CoachSection() {
-  const { data, db } = useStore();
+export function ReportSection() {
+  const { data } = useStore();
   const p = data.profile;
-  const connected = !!p.coach_key_hash;
-  const reports = [...(data.workoutReports ?? [])].sort((a, b) => (a.as_of < b.as_of ? 1 : -1));
-  const last = reports[0] ?? null;
   const rules = trainingRules(p.training_rules);
-  const rec = (r: (typeof reports)[number]) => (r.recommendation === 'change' ? `Change, level ${r.change_level}` : r.recommendation === 'hold' ? 'Hold: no change' : 'Too early or no recommendation');
 
   return (
     <div className="set-stack">
-      <p className="set-lede">Reads what you actually did each week and recommends a change, or no change. Nothing in your plan changes until you decide.</p>
+      <p className="set-lede">Your whole workout history in one report. Copy it into a chat with Claude for coaching: what's working, what to change, and why.</p>
 
       <SetCard>
-        <div className="row-start" style={{ gap: 10 }}>
-          <span className={`set-status-dot${connected ? ' ok' : ''}`} aria-hidden="true" />
-          <span className="stack-sm" style={{ gap: 1 }}>
-            <b style={{ fontSize: 17 }}>{connected ? 'Connected' : 'Not connected yet'}</b>
-            <span className="small muted">{connected ? 'Reads your history, saves reports here' : 'Set it up under Connection below'}</span>
-          </span>
-        </div>
-        <div className="set-pair">
-          <div className="set-fact">
-            <span>Last run</span>
-            <b>{last ? shortDate(last.as_of) : 'Not yet'}</b>
-            <span>{last ? rec(last) : 'Run it to test'}</span>
-          </div>
-          <div className="set-fact">
-            <span>Next run</span>
-            <b>{runLabel(nextCoachRun(), p.timezone)}</b>
-            <span>Every week</span>
-          </div>
-        </div>
-        {db.mode === 'supabase' && <RunCoachButton />}
         <a className="link-btn small" href="#/workouts/report" style={{ alignSelf: 'center' }}>
           Open the workout report
         </a>
+        <a className="link-btn small" href="#/workouts/week" style={{ alignSelf: 'center' }}>
+          Open the week sheet (PDF)
+        </a>
       </SetCard>
 
-      <SetCard title="When it runs">
-        <span className="small">Sundays at 9 pm Eastern, after your last workout of the week, so the report covers all of it and the week sheet is ready for Monday.</span>
-        <span className="set-hint">The schedule lives in the coach's Vercel project. Run it any time with the button above.</span>
-      </SetCard>
-
-      <SetCard title="What it reads">
+      <SetCard title="What it includes">
         <a className="set-row link" href="#/workouts/report">
           <span className="grow">
             <span>Your workouts</span>
-            <span className="set-hint">Sets, weights, reps, effort, hurt flags, notes</span>
+            <span className="set-hint">Plan and its changes, sets, weights, reps, effort, hurt flags, notes</span>
           </span>
         </a>
         <a className="set-row link" href="#/settings/training">
@@ -552,34 +508,10 @@ export function CoachSection() {
         <a className="set-row link" href="#/settings/body">
           <span className="grow">
             <span>Weight and measurements</span>
-            <span className="set-hint">{p.coach_share_bodyweight ?? true ? 'Shared' : 'Not shared'}</span>
+            <span className="set-hint">{p.coach_share_bodyweight ?? true ? 'Included' : 'Left out'}</span>
           </span>
         </a>
       </SetCard>
-
-      <SetCard title="AI models">
-        {[
-          ['Analyst', 'Reads your history, makes the calls', 'Opus 5.5'],
-          ['Planner', 'Writes the options, inside your rules', 'Sonnet 5.5'],
-          ['Critic', 'Decides if a change is worth it', 'Opus 5.5'],
-        ].map(([role, job, model]) => (
-          <div key={role} className="set-row">
-            <span className="grow">
-              <span>{role}</span>
-              <span className="set-hint">{job}</span>
-            </span>
-            <span className="set-pill">{model}</span>
-          </div>
-        ))}
-      </SetCard>
-
-      <details className="set-card set-details" open={!connected}>
-        <summary>Connection</summary>
-        <div className="set-stack" style={{ marginTop: 12 }}>
-          <span className="small muted">Coach address: {coachUrl().replace(/^https?:\/\//, '')}</span>
-          <CoachSetup />
-        </div>
-      </details>
     </div>
   );
 }
