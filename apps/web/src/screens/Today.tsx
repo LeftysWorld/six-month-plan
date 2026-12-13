@@ -115,7 +115,10 @@ export function Today({ date }: { date?: ISODate } = {}) {
   const sessions = allSessions.filter((s) => !isCheckInPhoto(s) && !isHabit(data, s.action_id));
   // A weekly photo missed on its day stays with your numbers until it's taken.
   const photoSessions = [...allSessions.filter(isCheckInPhoto), ...carriedPhotos(data, day, today)];
-  const done = byDayOrder(sessions.filter((s) => s.status !== 'planned'));
+  // A workout always comes before stretching, whatever order the cards were dragged into.
+  const kindById = new Map(data.actions.map((a) => [a.id, a.kind as string]));
+  const kindOf = (s: Session) => (s.action_id ? kindById.get(s.action_id) : undefined);
+  const done = byDayOrder(sessions.filter((s) => s.status !== 'planned'), kindOf);
   const tray = view.unplacedThisWeek().filter((s) => !isHabit(data, s.action_id));
   const trayGroups = [...new Map(tray.map((s) => [s.action_id ?? s.id, s])).values()].map((s) => ({
     first: s,
@@ -131,8 +134,8 @@ export function Today({ date }: { date?: ISODate } = {}) {
     const finished = all.filter((x) => x.status === 'done' || x.status === 'partial' || x.status === 'minimum').length;
     return `${finished} of ${all.length} this week`;
   };
-  // Your order (drag a card by its grip), then priority first for cards you haven't placed.
-  const planned = byDayOrder([...sessions.filter((s) => s.status === 'planned'), ...trayToday]);
+  // Your order (drag a card by its grip), then priority first for cards you haven't placed; workouts before stretching.
+  const planned = byDayOrder([...sessions.filter((s) => s.status === 'planned'), ...trayToday], kindOf);
   const available = data.profile.available_minutes[isoWeekday(day) - 1] ?? 0;
   // "Any day this week" tasks go on the day you're looking at, unless that day has passed.
   const placeOn = day >= today ? day : today;
