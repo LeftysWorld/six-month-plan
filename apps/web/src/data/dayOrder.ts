@@ -4,12 +4,36 @@ import type { Op } from './model.ts';
 /**
  * Your order for a day's tasks on Today: drag a card by its grip and it stays where you put it.
  * Saved on each session (sessions.day_order), so it's the same on every device. Tasks you haven't
- * placed keep the old order (priority first) and come after the ones you have.
+ * placed keep the old order (priority first) and come after the ones you have. A workout always
+ * comes before stretching.
  */
 
-/** The day's cards in your order: placed ones by their number, then the rest as before. */
-export function byDayOrder(sessions: Session[]): Session[] {
-  return sessions
+/** What kind of task a card is, from its action ('workout', 'stretch'…); undefined when unknown. */
+export type KindOf = (s: Session) => string | undefined;
+
+const isWorkout = (s: Session, kindOf: KindOf) => kindOf(s) === 'workout';
+const isStretch = (s: Session, kindOf: KindOf) => kindOf(s) === 'stretch' || /\bstretch/i.test(s.title);
+
+/**
+ * Workouts always come before stretching: any stretch above the day's last workout moves to just
+ * below it, in the order it had. Everything else keeps its place.
+ */
+export function workoutsBeforeStretches(list: Session[], kindOf: KindOf): Session[] {
+  const lastWorkout = list.reduce((at, s, i) => (isWorkout(s, kindOf) ? i : at), -1);
+  if (lastWorkout < 0) return list;
+  const early = list.slice(0, lastWorkout).filter((s) => !isWorkout(s, kindOf) && isStretch(s, kindOf));
+  if (!early.length) return list;
+  const rest = list.filter((s) => !early.includes(s));
+  const at = rest.indexOf(list[lastWorkout]!) + 1;
+  return [...rest.slice(0, at), ...early, ...rest.slice(at)];
+}
+
+/**
+ * The day's cards in your order: placed ones by their number, then the rest as before. Pass
+ * kindOf and workouts always come before stretching, wherever a stretch was dragged.
+ */
+export function byDayOrder(sessions: Session[], kindOf?: KindOf): Session[] {
+  const sorted = sessions
     .map((s, i) => ({ s, i }))
     .sort((a, b) => {
       const oa = a.s.day_order ?? Infinity;
@@ -19,6 +43,7 @@ export function byDayOrder(sessions: Session[]): Session[] {
       return pa || a.i - b.i;
     })
     .map(({ s }) => s);
+  return kindOf ? workoutsBeforeStretches(sorted, kindOf) : sorted;
 }
 
 /**

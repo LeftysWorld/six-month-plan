@@ -28,3 +28,19 @@ test('dragging a card numbers the day so the order holds, with one undo', () => 
   // Dropping a card where it already is changes nothing.
   assert.deepEqual(opsOrderDay(byDayOrder(d.sessions), 'stretch', 1).ops, []);
 });
+
+test('a workout always comes before stretching, even when the stretch was dragged above it', () => {
+  const kinds: Record<string, string> = { lift: 'workout', stretch: 'stretch', jhu: 'minutes', walk: 'minutes' };
+  const kindOf = (x: Session) => kinds[x.action_id ?? ''];
+  // Unplaced: the stretch came first in the old order; it moves to just below the workout.
+  assert.deepEqual(byDayOrder([s('stretch'), s('jhu'), s('lift'), s('walk')], kindOf).map((x) => x.id), ['jhu', 'lift', 'stretch', 'walk']);
+  // Dragged above it: same.
+  assert.deepEqual(byDayOrder([s('lift', false, 1), s('stretch', false, 0), s('jhu', false, 2)], kindOf).map((x) => x.id), ['lift', 'stretch', 'jhu']);
+  // Already after it, or no workout that day: nothing moves. A stretch named only by its title counts too.
+  assert.deepEqual(byDayOrder([s('jhu'), s('lift'), s('walk'), s('stretch')], kindOf).map((x) => x.id), ['jhu', 'lift', 'walk', 'stretch']);
+  assert.deepEqual(byDayOrder([s('stretch'), s('jhu')], kindOf).map((x) => x.id), ['stretch', 'jhu']);
+  const titled = { ...s('mob'), title: 'Stretch' } as Session;
+  assert.deepEqual(byDayOrder([titled, s('lift')], kindOf).map((x) => x.id), ['lift', 'mob']);
+  // Without kinds, the order is as before.
+  assert.deepEqual(byDayOrder([s('stretch'), s('lift')]).map((x) => x.id), ['stretch', 'lift']);
+});
